@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
-import { initGapi, signIn, signOut, readRows, appendRow, updateRow } from "./api/sheets.js";
+import { initGapi, signIn, signOut, readRows, appendRow, updateRow, readTrips, appendTrip } from "./api/sheets.js";
 
 // ── Design Tokens ──────────────────────────────────────────────────────────
 const T = {
@@ -376,7 +376,7 @@ const HistoryScreen = ({ sessions }) => (
 );
 
 // ── Analytics Screen ───────────────────────────────────────────────────────
-const AnalyticsScreen = ({ sessions }) => {
+const AnalyticsScreen = ({ sessions, trips }) => {
   // Sessions with unplug recorded (charge complete) — for cost, range added
   const unplugged  = sessions.filter(s => s.range_unplug != null);
   // Sessions with kms_driven filled (next plug-in logged) — for driven/efficiency stats
@@ -388,8 +388,8 @@ const AnalyticsScreen = ({ sessions }) => {
   const totalKmDriven   = withDriven.reduce((a, s) => a + (toN(s.kms_driven)  || 0), 0);
   const totalKwhUsed    = withDriven.reduce((a, s) => a + (toN(s.kwh_used)    || 0), 0);
   const totalRangeUsed  = withDriven.reduce((a, s) => a + (toN(s.range_used)  || 0), 0);
-  const avgEffKwh       = totalKmDriven && totalKwhUsed   ? (totalKmDriven / totalKwhUsed).toFixed(2)   : "—";
-  const avgEffRange     = totalKmDriven && totalRangeUsed ? (totalKmDriven / totalRangeUsed).toFixed(2) : "—";
+  const avgEffKwh       = totalKmDriven && totalKwhUsed   ? (totalKwhUsed / totalKmDriven * 100).toFixed(2) : "—";
+  const rangeLostPct    = totalRangeUsed ? ((totalRangeUsed - totalKmDriven) / totalRangeUsed * 100).toFixed(1) : "—";
 
   // Last 5 — only sessions with kms_driven
   const last5 = withDriven.slice(-5).map(s => ({
@@ -420,14 +420,35 @@ const AnalyticsScreen = ({ sessions }) => {
     }
   });
   const effData = Object.entries(effMap).map(([month, sumKm]) => ({ month, efficiency: parseFloat((sumKm / effRangeMap[month]).toFixed(3)) })); //const effData = Object.entries(effMap).map(([month, total]) => ({ month, efficiency: parseFloat((total / effCount[month]).toFixed(3)) }));
+
+  // Monthly kWh/100km — actual (kWh_Used/kms_Driven) vs rated (kWh_Added/Range_Added)
+  const kwhMapActualKwh = {}, kwhMapActualKm = {}, kwhMapRatedKwh = {}, kwhMapRatedRange = {};
+  sessions.forEach(s => {
+    const m = monthLabel(s.plugin_ts || s.datetime);
+    if (!m) return;
+    if (toN(s.kwh_added) && toN(s.range_added)) {
+      kwhMapRatedKwh[m]   = (kwhMapRatedKwh[m]   || 0) + toN(s.kwh_added);
+      kwhMapRatedRange[m] = (kwhMapRatedRange[m]  || 0) + toN(s.range_added);
+    }
+    if (toN(s.kwh_used) && toN(s.kms_driven)) {
+      kwhMapActualKwh[m] = (kwhMapActualKwh[m] || 0) + toN(s.kwh_used);
+      kwhMapActualKm[m]  = (kwhMapActualKm[m]  || 0) + toN(s.kms_driven);
+    }
+  });
+  const allKwhMonths = Array.from(new Set([...Object.keys(kwhMapRatedKwh), ...Object.keys(kwhMapActualKwh)]));
+  const kwhData = allKwhMonths.map(month => ({
+    month,
+    actual: kwhMapActualKm[month]    ? parseFloat((kwhMapActualKwh[month] / kwhMapActualKm[month] * 100).toFixed(2))  : null,
+    rated:  kwhMapRatedRange[month]  ? parseFloat((kwhMapRatedKwh[month]  / kwhMapRatedRange[month] * 100).toFixed(2)) : null,
+  }));
   
   const STATS = [
     { label: "Total Range Added", value: fmt(totalRangeAdded, 0), unit: "km",    color: T.coral  },
     { label: "Total Spent",       value: fmt(totalCost, 2),       unit: "AED",   color: T.amber  },
     { label: "Total km Driven",   value: fmt(totalKmDriven, 0),   unit: "km",    color: T.orange },
     { label: "Total kWh Used",    value: fmt(totalKwhUsed, 1),    unit: "kWh",   color: T.cyan   },
-    { label: "Avg Eff km/kWh",    value: avgEffKwh,               unit: "km/kWh",color: T.coral  },
-    { label: "Avg Eff km/Range",  value: avgEffRange,             unit: "km/km", color: T.cyan   },
+    { label: "Avg Eff kWh/100km", value: avgEffKwh,               unit: "kWh",   color: T.coral  },
+    { label: "Range Lost",        value: rangeLostPct,            unit: "%",     color: T.cyan   },
   ];
 
   return (
@@ -468,7 +489,7 @@ const AnalyticsScreen = ({ sessions }) => {
       </div>
 
       {/* Monthly Efficiency */}
-      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: "18px 14px" }}>
+      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: "18px 14px", marginBottom: 14 }}>
         <div style={{ color: T.muted, fontSize: 11, fontFamily: T.font, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 14 }}>Monthly Avg Efficiency (km/Range)</div>
         <ResponsiveContainer width="100%" height={170}>
           <LineChart data={effData}>
@@ -480,6 +501,199 @@ const AnalyticsScreen = ({ sessions }) => {
           </LineChart>
         </ResponsiveContainer>
       </div>
+
+      {/* NEW: Monthly kWh/100km — Actual vs Rated */}
+      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: "18px 14px", marginBottom: 14 }}>
+        <div style={{ color: T.muted, fontSize: 11, fontFamily: T.font, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 14 }}>Monthly kWh / 100km — Actual vs Rated</div>
+        <ResponsiveContainer width="100%" height={190}>
+          <BarChart data={kwhData} barGap={4}>
+            <CartesianGrid strokeDasharray="3 3" stroke={T.border} />
+            <XAxis dataKey="month" tick={{ fill: T.muted, fontSize: 11 }} axisLine={false} tickLine={false} />
+            <YAxis tick={{ fill: T.muted, fontSize: 11, fontFamily: T.mono }} axisLine={false} tickLine={false} />
+            <Tooltip content={<CustomTooltip />} />
+            <Legend wrapperStyle={{ color: T.muted, fontSize: 11 }} />
+            <Bar dataKey="actual" fill={T.orange} radius={[4,4,0,0]} name="Actual kWh/100km" />
+            <Bar dataKey="rated"  fill={T.cyan}   radius={[4,4,0,0]} name="Rated kWh/100km" />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* NEW: Per-trip Range Lost % line chart */}
+      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: "18px 14px" }}>
+        <div style={{ color: T.muted, fontSize: 11, fontFamily: T.font, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 14 }}>Per-Trip Range Lost %</div>
+        {trips && trips.length > 0 ? (
+          <ResponsiveContainer width="100%" height={170}>
+            <LineChart data={trips.slice(-10).map(t => ({ name: t.trip_datetime ? t.trip_datetime.slice(0,6) : "", "Range Lost %": t.range_lost_pct != null ? parseFloat(t.range_lost_pct.toFixed(1)) : null }))}>
+              <CartesianGrid strokeDasharray="3 3" stroke={T.border} />
+              <XAxis dataKey="name" tick={{ fill: T.muted, fontSize: 11 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fill: T.muted, fontSize: 11, fontFamily: T.mono }} axisLine={false} tickLine={false} domain={["auto","auto"]} />
+              <Tooltip content={<CustomTooltip />} />
+              <Line type="monotone" dataKey="Range Lost %" stroke={T.coral} strokeWidth={2} dot={{ fill: T.coral, r: 4 }} name="Range Lost %" />
+            </LineChart>
+          </ResponsiveContainer>
+        ) : (
+          <div style={{ height: 100, display: "flex", alignItems: "center", justifyContent: "center", color: T.dim, fontSize: 13, fontFamily: T.font }}>
+            No trip data yet — log trips to see Range Lost % trend
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ── Trips Screen ───────────────────────────────────────────────────────────
+const TripsScreen = ({ sessions, trips, setTrips, setToast }) => {
+  const [tripMode, setTripMode] = useState("log");
+  const [form, setForm]         = useState({ odometer: "", range: "" });
+  const [submitting, setSubmitting] = useState(false);
+  const f = k => v => setForm(p => ({ ...p, [k]: v }));
+
+  // Auto-detect most recent unplugged session (has unplug_ts, newest first)
+  const lastUnplugged = [...sessions].reverse().find(s => s.unplug_ts);
+
+  // Base for next trip: last trip in this session, or the session unplug values
+  const sessionTrips = lastUnplugged
+    ? trips.filter(t => t.charging_session_ref === lastUnplugged.plugin_ts)
+    : [];
+  const lastTrip   = sessionTrips.length > 0 ? sessionTrips[sessionTrips.length - 1] : null;
+  const baseOdo    = lastTrip ? lastTrip.end_odometer   : lastUnplugged?.odometer    ?? null;
+  const baseRange  = lastTrip ? lastTrip.end_range       : lastUnplugged?.range_unplug ?? null;
+
+  const showToast = (msg, type = "success") => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  const handleSave = async () => {
+    if (submitting) return;
+    if (!form.odometer || !form.range) { showToast("Odometer and range required", "error"); return; }
+    if (!lastUnplugged)               { showToast("No unplugged session found", "error"); return; }
+    if (baseOdo == null || baseRange == null) { showToast("Session base values missing", "error"); return; }
+
+    const endOdo   = Number(form.odometer);
+    const endRange = Number(form.range);
+    const kmDriven   = endOdo   - baseOdo;
+    const rangeUsed  = baseRange - endRange;
+
+    if (kmDriven <= 0)  { showToast("End odometer must be greater than start", "error"); return; }
+    if (rangeUsed <= 0) { showToast("End range must be less than start range", "error"); return; }
+
+    const rangeLostPct = parseFloat(((rangeUsed - kmDriven) / rangeUsed * 100).toFixed(1));
+
+    const trip = {
+      trip_datetime:        dubaiISO(),
+      charging_session_ref: lastUnplugged.plugin_ts,
+      start_odometer:       baseOdo,
+      end_odometer:         endOdo,
+      km_driven:            kmDriven,
+      start_range:          baseRange,
+      end_range:            endRange,
+      range_used:           rangeUsed,
+      range_lost_pct:       rangeLostPct,
+    };
+
+    setSubmitting(true);
+    try {
+      await appendTrip(trip);
+      setTrips(prev => [...prev, trip]);
+      showToast("Trip logged ✓");
+      setForm({ odometer: "", range: "" });
+    } catch (e) {
+      showToast("Sync failed — check connection", "error");
+      console.error(e);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div>
+      {/* LOG / VIEW toggle */}
+      <div style={{ display: "flex", gap: 10, marginBottom: 20, justifyContent: "center" }}>
+        <Pill label="LOG"  active={tripMode === "log"}  onClick={() => setTripMode("log")}  />
+        <Pill label="VIEW" active={tripMode === "view"} onClick={() => setTripMode("view")} />
+      </div>
+
+      {tripMode === "log" && (
+        <>
+          {/* Session context banner */}
+          {lastUnplugged ? (
+            <div style={{ background: T.redGlow, border: `1px solid ${T.redDim}`, borderLeft: `3px solid ${T.red}`, borderRadius: 10, padding: "12px 16px", marginBottom: 20 }}>
+              <div style={{ color: T.muted, fontSize: 10, fontFamily: T.font, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 4 }}>Current Session</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div style={{ color: T.text, fontFamily: T.font, fontSize: 13 }}>Unplugged {lastUnplugged.datetime}</div>
+                  <div style={{ color: T.muted, fontSize: 12, fontFamily: T.mono, marginTop: 2 }}>
+                    Base odo: {baseOdo} km · Start range: {baseRange} km
+                    {sessionTrips.length > 0 && <span> · Trip {sessionTrips.length + 1}</span>}
+                  </div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ color: T.red, fontFamily: T.mono, fontSize: 20, fontWeight: 700 }}>{baseRange}</div>
+                  <div style={{ color: T.muted, fontSize: 10, textTransform: "uppercase", letterSpacing: "0.06em" }}>km range left</div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 10, padding: "12px 16px", marginBottom: 20, color: T.dim, fontSize: 13, fontFamily: T.font }}>
+              No unplugged session found. Log a charge first.
+            </div>
+          )}
+
+          {/* Form */}
+          <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: "24px 20px" }}>
+            <Field label="End Odometer (km)"  value={form.odometer} onChange={f("odometer")} type="number" placeholder={baseOdo ? `> ${baseOdo}` : "e.g. 4885"} />
+            <Field label="Range Now (km)"      value={form.range}    onChange={f("range")}    type="number" placeholder={baseRange ? `< ${baseRange}` : "e.g. 411"} />
+            <button onClick={handleSave} disabled={submitting} style={{
+              width: "100%", padding: 14, borderRadius: 10,
+              background: submitting ? T.redDim : T.red,
+              border: "none", color: "#fff", fontFamily: T.font, fontSize: 14, fontWeight: 700,
+              letterSpacing: "0.08em", textTransform: "uppercase",
+              cursor: submitting ? "not-allowed" : "pointer",
+              boxShadow: `0 0 24px ${T.redGlow}`, marginTop: 4,
+            }}>
+              {submitting ? "Saving…" : "Save Trip"}
+            </button>
+          </div>
+        </>
+      )}
+
+      {tripMode === "view" && (
+        <>
+          {trips.length === 0 ? (
+            <div style={{ color: T.dim, fontSize: 13, fontFamily: T.font, textAlign: "center", padding: 40 }}>
+              No trips logged yet
+            </div>
+          ) : (
+            <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, overflow: "hidden" }}>
+              {/* Table header */}
+              <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr", padding: "9px 14px", background: T.surface, borderBottom: `1px solid ${T.border}` }}>
+                {["Date", "Range Used", "km Driven", "Lost %"].map(h => (
+                  <div key={h} style={{ fontSize: 9, letterSpacing: "0.1em", textTransform: "uppercase", color: T.dim, textAlign: h === "Date" ? "left" : "right" }}>{h}</div>
+                ))}
+              </div>
+              {/* Rows — newest first */}
+              {[...trips].reverse().map((t, i) => {
+                const isGood = t.range_lost_pct != null && t.range_lost_pct <= 20;
+                return (
+                  <div key={i} style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr", padding: "11px 14px", borderBottom: `1px solid ${T.border}`, alignItems: "center" }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: T.text, fontFamily: T.mono }}>
+                        {t.trip_datetime ? t.trip_datetime.slice(0, 10) : "—"}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: T.amber, fontFamily: T.mono, textAlign: "right" }}>{t.range_used ?? "—"} km</div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: T.text,  fontFamily: T.mono, textAlign: "right" }}>{t.km_driven  ?? "—"} km</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: isGood ? T.cyan : T.coral, fontFamily: T.mono, textAlign: "right" }}>
+                      {t.range_lost_pct != null ? `${t.range_lost_pct}%` : "—"}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 };
@@ -503,6 +717,7 @@ export default function App() {
   const [loading,  setLoading]  = useState(true);
   const [authErr,  setAuthErr]  = useState("");
   const [sessions, setSessions] = useState([]);
+  const [trips,    setTrips]    = useState([]);
   const [tab,      setTab]      = useState("log");
   const [toast,    setToast]    = useState(null);
   const isCharging = sessions.some(s => !s.unplug_ts);
@@ -515,8 +730,9 @@ export default function App() {
     try {
       setAuthErr("");
       await signIn();
-      const rows = await readRows();
+      const [rows, tripRows] = await Promise.all([readRows(), readTrips()]);
       setSessions(rows);
+      setTrips(tripRows);
       setAuthed(true);
     } catch (e) {
       setAuthErr("Something went wrong. Please try again.");
@@ -537,6 +753,7 @@ export default function App() {
   const NAV = [
     { id: "log",       label: "Log",       icon: "⚡" },
     { id: "history",   label: "History",   icon: "📋" },
+    { id: "trips",     label: "Trips",     icon: "🛣️" },
     { id: "analytics", label: "Analytics", icon: "📊" },
   ];
 
@@ -562,7 +779,8 @@ export default function App() {
       <div style={{ padding: "20px 16px 90px" }}>
         {tab === "log"       && <LogScreen sessions={sessions} setSessions={setSessions} setToast={setToast} />}
         {tab === "history"   && <HistoryScreen sessions={sessions} />}
-        {tab === "analytics" && <AnalyticsScreen sessions={sessions} />}
+        {tab === "trips"     && <TripsScreen sessions={sessions} trips={trips} setTrips={setTrips} setToast={setToast} />}
+        {tab === "analytics" && <AnalyticsScreen sessions={sessions} trips={trips} />}
       </div>
 
       {/* Bottom Nav */}
