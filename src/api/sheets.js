@@ -1,9 +1,11 @@
 // ── Config ─────────────────────────────────────────────────────────────────
-const CLIENT_ID = '286994967726-o6knq1qimh672fqavc5ksbhe7taoj3q1.apps.googleusercontent.com';
-const SHEET_ID  = '1eLr2WO_Zj0B_7mbW3JpuKpPg9p2Hye1n_i2-BfYLDZQ';
-const TAB_NAME  = 'Tesla_Charge_Tracker';
-const RANGE     = `${TAB_NAME}!A:L`;
-const SCOPE     = 'https://www.googleapis.com/auth/spreadsheets';
+const CLIENT_ID    = '286994967726-o6knq1qimh672fqavc5ksbhe7taoj3q1.apps.googleusercontent.com';
+const SHEET_ID     = '1eLr2WO_Zj0B_7mbW3JpuKpPg9p2Hye1n_i2-BfYLDZQ';
+const TAB_NAME     = 'Tesla_Charge_Tracker';
+const TRIPS_TAB    = 'Trips';
+const RANGE        = `${TAB_NAME}!A:L`;
+const TRIPS_RANGE  = `${TRIPS_TAB}!A:I`;
+const SCOPE        = 'https://www.googleapis.com/auth/spreadsheets';
 
 let tokenClient = null;
 let accessToken = null;
@@ -85,6 +87,46 @@ export const updateRow = async (rowIndex, session) => {
   });
 };
 
+// ── Trips: Read all rows ───────────────────────────────────────────────────
+export const readTrips = async () => {
+  await signIn();
+  const res = await window.gapi.client.sheets.spreadsheets.values.get({
+    spreadsheetId: SHEET_ID,
+    range: TRIPS_RANGE,
+  });
+  const rows = (res.result.values || []);
+  // If sheet is empty or only has header, return []
+  if (rows.length <= 1) return [];
+  return rows.slice(1).map(rowToTrip);
+};
+
+// ── Trips: Append row (writes header first if sheet is empty) ──────────────
+export const appendTrip = async (trip) => {
+  await signIn();
+  // Check if header exists
+  const res = await window.gapi.client.sheets.spreadsheets.values.get({
+    spreadsheetId: SHEET_ID,
+    range: `${TRIPS_TAB}!A1`,
+  });
+  const hasHeader = !!(res.result.values && res.result.values[0]);
+  if (!hasHeader) {
+    // Write header row first
+    await window.gapi.client.sheets.spreadsheets.values.update({
+      spreadsheetId: SHEET_ID,
+      range: `${TRIPS_TAB}!A1:I1`,
+      valueInputOption: 'RAW',
+      resource: { values: [['Trip_DateTime','Charging_Session_Ref','Start_Odometer','End_Odometer','Km_Driven','Start_Range','End_Range','Range_Used','Range_Lost_Pct']] },
+    });
+  }
+  await window.gapi.client.sheets.spreadsheets.values.append({
+    spreadsheetId: SHEET_ID,
+    range: `${TRIPS_TAB}!A1`,
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    resource: { values: [tripToRow(trip)] },
+  });
+};
+
 // ── Converters ─────────────────────────────────────────────────────────────
 // Columns: DateTime, Odometer, Range_Plug_In, Range_Unplug, kWh_Added,
 //          Range_Added, Range_Used, kms_Driven, Cost_AED, kWh_Used,
@@ -121,3 +163,29 @@ export const sessionToRow = (s) => [
 ];
 
 const toNum = (v) => (v !== '' && v != null) ? Number(v) : null;
+
+// Trips columns: Trip_DateTime, Charging_Session_Ref, Start_Odometer, End_Odometer,
+//               Km_Driven, Start_Range, End_Range, Range_Used, Range_Lost_Pct
+export const rowToTrip = (row) => ({
+  trip_datetime:        row[0] || '',
+  charging_session_ref: row[1] || '',
+  start_odometer:       toNum(row[2]),
+  end_odometer:         toNum(row[3]),
+  km_driven:            toNum(row[4]),
+  start_range:          toNum(row[5]),
+  end_range:            toNum(row[6]),
+  range_used:           toNum(row[7]),
+  range_lost_pct:       toNum(row[8]),
+});
+
+export const tripToRow = (t) => [
+  t.trip_datetime        ?? '',
+  t.charging_session_ref ?? '',
+  t.start_odometer       ?? '',
+  t.end_odometer         ?? '',
+  t.km_driven            ?? '',
+  t.start_range          ?? '',
+  t.end_range            ?? '',
+  t.range_used           ?? '',
+  t.range_lost_pct       ?? '',
+];
