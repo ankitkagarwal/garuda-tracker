@@ -443,7 +443,7 @@ const AnalyticsScreen = ({ sessions, trips }) => {
   }));
   
   const STATS = [
-    { label: "Total Range Added", value: fmt(totalRangeAdded, 0), unit: "km",    color: T.coral  },
+    { label: "Total Range Added/Used", value: `${fmt(totalRangeAdded, 0)}/${fmt(totalRangeUsed, 0)}`, unit: "km", color: T.coral  },
     { label: "Total Spent",       value: fmt(totalCost, 2),       unit: "AED",   color: T.amber  },
     { label: "Total km Driven",   value: fmt(totalKmDriven, 0),   unit: "km",    color: T.orange },
     { label: "Total kWh Used",    value: fmt(totalKwhUsed, 1),    unit: "kWh",   color: T.cyan   },
@@ -523,7 +523,11 @@ const AnalyticsScreen = ({ sessions, trips }) => {
         <div style={{ color: T.muted, fontSize: 11, fontFamily: T.font, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 14 }}>Per-Trip Range Lost %</div>
         {trips && trips.length > 0 ? (
           <ResponsiveContainer width="100%" height={170}>
-            <LineChart data={trips.slice(-10).map(t => ({ name: t.trip_datetime ? t.trip_datetime.slice(0,6) : "", "Range Lost %": t.range_lost_pct != null ? parseFloat(t.range_lost_pct.toFixed(1)) : null }))}>
+            <LineChart data={trips.slice(-10).map(t => {
+              const d = t.trip_datetime ? new Date(t.trip_datetime) : null;
+              const name = d && !isNaN(d) ? `${String(d.getDate()).padStart(2,"0")}-${MONTHS[d.getMonth()]}` : (t.trip_datetime ? t.trip_datetime.slice(0,6) : "");
+              return { name, "Range Lost %": t.range_lost_pct != null ? parseFloat(Number(t.range_lost_pct).toFixed(1)) : null };
+            })}>
               <CartesianGrid strokeDasharray="3 3" stroke={T.border} />
               <XAxis dataKey="name" tick={{ fill: T.muted, fontSize: 11 }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fill: T.muted, fontSize: 11, fontFamily: T.mono }} axisLine={false} tickLine={false} domain={["auto","auto"]} />
@@ -555,9 +559,14 @@ const TripsScreen = ({ sessions, trips, setTrips, setToast }) => {
   const sessionTrips = lastUnplugged
     ? trips.filter(t => t.charging_session_ref === lastUnplugged.plugin_ts)
     : [];
-  const lastTrip   = sessionTrips.length > 0 ? sessionTrips[sessionTrips.length - 1] : null;
-  const baseOdo    = lastTrip ? lastTrip.end_odometer   : lastUnplugged?.odometer    ?? null;
-  const baseRange  = lastTrip ? lastTrip.end_range       : lastUnplugged?.range_unplug ?? null;
+  const lastTrip        = sessionTrips.length > 0 ? sessionTrips[sessionTrips.length - 1] : null;
+  const baseOdo         = lastTrip ? lastTrip.end_odometer  : lastUnplugged?.odometer    ?? null;
+  const baseRange       = lastTrip ? lastTrip.end_range      : lastUnplugged?.range_unplug ?? null;
+  const sessionRangeUsed = sessionTrips.reduce((a, t) => a + (t.range_used || 0), 0);
+  const sessionKmDriven  = sessionTrips.reduce((a, t) => a + (t.km_driven  || 0), 0);
+  const sessionLostPct   = sessionRangeUsed > 0
+    ? ((sessionRangeUsed - sessionKmDriven) / sessionRangeUsed * 100).toFixed(1)
+    : null;
 
   const showToast = (msg, type = "success") => {
     setToast({ msg, type });
@@ -633,6 +642,24 @@ const TripsScreen = ({ sessions, trips, setTrips, setToast }) => {
                   <div style={{ color: T.muted, fontSize: 10, textTransform: "uppercase", letterSpacing: "0.06em" }}>km range left</div>
                 </div>
               </div>
+              {sessionTrips.length > 0 && (
+                <>
+                  <div style={{ borderTop: `1px solid ${T.redDim}`, margin: "10px 0 12px" }} />
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+                    {[
+                      { label: "Trips done",  value: sessionTrips.length,                          color: T.coral  },
+                      { label: "Range used",  value: `${sessionRangeUsed} km`,                     color: T.amber  },
+                      { label: "km driven",   value: `${sessionKmDriven} km`,                      color: T.orange },
+                      { label: "Lost %",      value: sessionLostPct != null ? `${sessionLostPct}%` : "—", color: T.cyan },
+                    ].map(({ label, value, color }) => (
+                      <div key={label}>
+                        <div style={{ fontSize: 9, letterSpacing: "0.08em", textTransform: "uppercase", color: T.dim, marginBottom: 3 }}>{label}</div>
+                        <div style={{ fontSize: 15, fontWeight: 700, fontFamily: T.mono, color }}>{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 10, padding: "12px 16px", marginBottom: 20, color: T.dim, fontSize: 13, fontFamily: T.font }}>
