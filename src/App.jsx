@@ -184,7 +184,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 };
 
 // ── Log Screen ─────────────────────────────────────────────────────────────
-const LogScreen = ({ sessions, setSessions, setToast }) => {
+const LogScreen = ({ sessions, setSessions, trips, setTrips, setToast }) => {
   const lastOpen   = sessions.find(s => !s.unplug_ts);
   const hasOpen    = !!lastOpen;
   const [mode, setMode]             = useState(hasOpen ? "end" : "start");
@@ -195,6 +195,14 @@ const LogScreen = ({ sessions, setSessions, setToast }) => {
   const [costMode, setCostMode]     = useState("auto");
   const f = k => v => setForm(p => ({ ...p, [k]: v }));
   const displayDate = formatDisplay(dateVal.day, dateVal.month, dateVal.year, dateVal.hour, dateVal.minute);
+
+  // Anchor for plug-in placeholder text + auto-trip detection
+  // Priority: last trip end values > last session odometer/range_unplug
+  const allTrips      = trips || [];
+  const lastTrip      = allTrips.length > 0 ? allTrips[allTrips.length - 1] : null;
+  const lastSession   = sessions.length > 0 ? sessions[sessions.length - 1] : null;
+  const anchorOdo     = lastTrip ? lastTrip.end_odometer : (lastSession?.odometer     ?? null);
+  const anchorRange   = lastTrip ? lastTrip.end_range    : (lastSession?.range_unplug ?? null);
 
   useEffect(() => { setMode(hasOpen ? "end" : "start"); }, [hasOpen]);
 
@@ -210,18 +218,19 @@ const LogScreen = ({ sessions, setSessions, setToast }) => {
       const ts = dubaiISO();
 
       if (mode === "start") {
-        if (!form.odometer || !form.range_plugin) { showToast("Odometer and range required", "error"); return; }
+        if (!form.odometer || !form.range_plugin) { showToast("Odometer and range required", "error"); setSubmitting(false); return; }
 
-        let updated = [...sessions];
+        const newOdo   = Number(form.odometer);
+        const newRange = Number(form.range_plugin);
+        let updated    = [...sessions];
 
-        // Update kms_driven on previous session, then recompute its derived fields
+        // Update kms_driven on previous session's charge row
         if (updated.length > 0) {
-          const lastIdx    = updated.length - 1;
-          const last       = updated[lastIdx];
+          const lastIdx  = updated.length - 1;
+          const last     = updated[lastIdx];
           if (last.kms_driven == null) {
-            const kms_driven = Number(form.odometer) - Number(last.odometer);
-            // range_used: last.range_unplug - new plug-in range
-            const range_used = (last.range_unplug != null) ? last.range_unplug - Number(form.range_plugin) : null;
+            const kms_driven = newOdo - Number(last.odometer);
+            const range_used = (last.range_unplug != null) ? last.range_unplug - newRange : null;
             const kwh_used   = (last.kwh_added != null && range_used != null && last.range_added != null && last.range_added !== 0)
               ? parseFloat((last.kwh_added * range_used / last.range_added).toFixed(3)) : null;
             updated[lastIdx] = { ...last, kms_driven, range_used, kwh_used };
@@ -229,9 +238,32 @@ const LogScreen = ({ sessions, setSessions, setToast }) => {
           }
         }
 
+        // Auto-log trip if odometer moved since anchor
+        if (anchorOdo != null && newOdo > anchorOdo) {
+          const prevSession = updated.length > 0 ? updated[updated.length - 1] : null;
+          const kmDriven    = newOdo - anchorOdo;
+          const rangeUsed   = anchorRange != null ? anchorRange - newRange : null;
+          const rangeLostPct = (rangeUsed != null && rangeUsed > 0)
+            ? parseFloat(((rangeUsed - kmDriven) / rangeUsed * 100).toFixed(1))
+            : null;
+          const autoTrip = {
+            trip_datetime:        ts,
+            charging_session_ref: prevSession?.plugin_ts ?? ts,
+            start_odometer:       anchorOdo,
+            end_odometer:         newOdo,
+            km_driven:            kmDriven,
+            start_range:          anchorRange,
+            end_range:            newRange,
+            range_used:           rangeUsed,
+            range_lost_pct:       rangeLostPct,
+          };
+          await appendTrip(autoTrip);
+          setTrips(prev => [...prev, autoTrip]);
+        }
+
         const newRow = {
           id: Date.now(), datetime: displayDate,
-          odometer: Number(form.odometer), range_plugin: Number(form.range_plugin),
+          odometer: newOdo, range_plugin: newRange,
           range_unplug: null, kwh_added: null, range_added: null,
           range_used: null, kms_driven: null, cost_aed: null, kwh_used: null,
           plugin_ts: ts, unplug_ts: null,
@@ -301,8 +333,8 @@ const LogScreen = ({ sessions, setSessions, setToast }) => {
                 <span>{displayDate}</span><span style={{ color: T.muted }}>✎</span>
               </div>
             </div>
-            <Field label="Odometer (km)"        value={form.odometer}     onChange={f("odometer")}     type="number" placeholder="e.g. 4545" />
-            <Field label="Range at Plug-in (km)" value={form.range_plugin} onChange={f("range_plugin")} type="number" placeholder="e.g. 85" />
+            <Field label="Odometer (km)"        value={form.odometer}     onChange={f("odometer")}     type="number" placeholder={anchorOdo   ? `> ${anchorOdo}`   : "e.g. 4545"} />
+            <Field label="Range at Plug-in (km)" value={form.range_plugin} onChange={f("range_plugin")} type="number" placeholder={anchorRange ? `< ${anchorRange}` : "e.g. 85"} />
           </>
         )}
         {mode === "end" && (
@@ -804,7 +836,7 @@ export default function App() {
 
       {/* Content */}
       <div style={{ padding: "20px 16px 90px" }}>
-        {tab === "log"       && <LogScreen sessions={sessions} setSessions={setSessions} setToast={setToast} />}
+        {tab === "log"       && <LogScreen sessions={sessions} setSessions={setSessions} trips={trips} setTrips={setTrips} setToast={setToast} />}
         {tab === "history"   && <HistoryScreen sessions={sessions} />}
         {tab === "trips"     && <TripsScreen sessions={sessions} trips={trips} setTrips={setTrips} setToast={setToast} />}
         {tab === "analytics" && <AnalyticsScreen sessions={sessions} trips={trips} />}
