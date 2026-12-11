@@ -198,11 +198,14 @@ const LogScreen = ({ sessions, setSessions, trips, setTrips, setToast }) => {
 
   // Anchor for plug-in placeholder text + auto-trip detection
   // Priority: last trip end values > last session odometer/range_unplug
+  // Start point: if a trip was logged for the last charging session, use that trip's end values;
+  // otherwise use that session's unplug values (odometer + range at unplug).
   const allTrips      = trips || [];
-  const lastTrip      = allTrips.length > 0 ? allTrips[allTrips.length - 1] : null;
-  const lastSession   = sessions.length > 0 ? sessions[sessions.length - 1] : null;
-  const anchorOdo     = lastTrip ? lastTrip.end_odometer : (lastSession?.odometer     ?? null);
-  const anchorRange   = lastTrip ? lastTrip.end_range    : (lastSession?.range_unplug ?? null);
+  const lastUnplugSes = [...sessions].reverse().find(s => s.unplug_ts) || null;
+  const sesTrips      = lastUnplugSes ? allTrips.filter(t => t.charging_session_ref === lastUnplugSes.plugin_ts) : [];
+  const lastTrip      = sesTrips.length > 0 ? sesTrips[sesTrips.length - 1] : null;
+  const anchorOdo     = lastTrip ? lastTrip.end_odometer : (lastUnplugSes?.odometer     ?? null);
+  const anchorRange   = lastTrip ? lastTrip.end_range    : (lastUnplugSes?.range_unplug ?? null);
 
   useEffect(() => { setMode(hasOpen ? "end" : "start"); }, [hasOpen]);
 
